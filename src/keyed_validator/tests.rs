@@ -744,3 +744,73 @@ fn test_create_validator2() {
         "Validator upstream stk mismatch"
     );
 }
+
+#[test]
+fn test_ex_owner_add_member_rejected_after_leave() {
+    use zrt_art::art::ArtAdvancedOps;
+    use zrt_zk::EligibilityArtefact;
+    use zrt_zk::art::ProverNodeData;
+
+    let mut rng = StdRng::seed_from_u64(0);
+
+    let owner_leaf_secret = ScalarField::rand(&mut rng);
+    let base_art =
+        PrivateArt::setup(&vec![owner_leaf_secret]).expect("Failed to create art from secret");
+    let base_stk = derive_stage_key(&StageKey::default(), base_art.root_secret_key())
+        .expect("Failed to derive base stage key");
+    let mut owner = KeyedValidator::new(base_art, base_stk, 0, StdRng::seed_from_u64(1));
+
+    // The owner adds a member.
+    let member_leaf_secret = ScalarField::rand(&mut rng);
+    let proposal = owner
+        .propose_add_member(member_leaf_secret)
+        .expect("Failed to propose add member");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"add");
+    let (_, stage_key) = owner
+        .validate_and_derive_key(&frame)
+        .expect("Failed to validate add member");
+    let mut member_art = owner.art.public_art().clone();
+    member_art.commit().expect("Failed to commit");
+    let mut member = KeyedValidator::new(
+        PrivateArt::new(member_art, member_leaf_secret).expect("Failed to create member art"),
+        stage_key,
+        owner.epoch(),
+        StdRng::seed_from_u64(2),
+    );
+
+    // The owner leaves; its leftmost leaf becomes PendingRemoval.
+    let proposal = owner.propose_leave_group().expect("Failed to propose leave");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"leave");
+    owner
+        .validate_and_derive_key(&frame)
+        .expect("Owner failed to process its leave");
+    member
+        .validate_and_derive_key(&frame)
+        .expect("Member failed to process the leave");
+
+    // The ex-owner still knows the leftmost leaf's secret and forges an AddMember.
+    let (tree_key, change, prover_branch): (
+        ScalarField,
+        BranchChange<CortadoAffine>,
+        Vec<ProverNodeData<CortadoAffine>>,
+    ) = owner
+        .art
+        .add_member(ScalarField::rand(&mut rng))
+        .expect("Failed to build forged add member");
+    let leaf_secret = owner.art.secrets().preview().leaf();
+    let proposal = Proposal {
+        change,
+        stage_key: derive_stage_key(&owner.upstream_stk, tree_key).expect("stage key"),
+        prover_branch,
+        eligibility_artefact: EligibilityArtefact::Owner((
+            leaf_secret,
+            (CortadoAffine::generator() * leaf_secret).into_affine(),
+        )),
+    };
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"forged");
+
+    assert!(
+        member.validate_and_derive_key(&frame).is_err(),
+        "an AddMember from the ex-owner must be rejected once the owner leaf is not Active"
+    );
+}

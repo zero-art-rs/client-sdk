@@ -1,6 +1,6 @@
 use crate::{
     errors::{Error, Result},
-    keyed_validator::{KeyedValidator, group_owner_leaf_public_key_preview},
+    keyed_validator::{KeyedValidator, active_owner_leaf_public_key_preview},
     types::{
         AddMemberProposal, Identifiable, LeaveGroupProposal, RemoveMemberProposal,
         UpdateKeyProposal,
@@ -17,7 +17,8 @@ use zrt_zk::EligibilityArtefact;
 impl<R> KeyedValidator<R> {
     #[instrument(skip_all, fields(current_epoch = %self.epoch))]
     pub fn propose_add_member(&mut self, leaf_secret: ScalarField) -> Result<AddMemberProposal> {
-        let owner_leaf_public_key = group_owner_leaf_public_key_preview(self.art.preview().root());
+        // Err(Forbidden) when there is no Active owner leaf.
+        let owner_leaf_public_key = active_owner_leaf_public_key_preview(self.art.preview().root())?;
         if self.leaf_public_key_preview() != owner_leaf_public_key {
             return Err(Error::Forbidden);
         }
@@ -49,9 +50,10 @@ impl<R> KeyedValidator<R> {
             .clone();
 
         let own_leaf_public_key = self.leaf_public_key_preview();
-        let owner_leaf_public_key = group_owner_leaf_public_key_preview(self.art.preview().root());
-
-        let is_owner = own_leaf_public_key == owner_leaf_public_key;
+        // Without an Active owner leaf nobody is the owner; confirming a pending removal
+        // (Blank / PendingRemoval target) needs no owner.
+        let is_owner = active_owner_leaf_public_key_preview(self.art.preview().root())
+            .is_ok_and(|owner_leaf_public_key| own_leaf_public_key == owner_leaf_public_key);
 
         let eligibility_artefact = match leaf.status() {
             None => {

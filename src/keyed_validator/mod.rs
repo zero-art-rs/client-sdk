@@ -183,7 +183,7 @@ impl<R> KeyedValidator<R> {
         let (change, eligibility_requirement, operation) = match (frame_operation, is_next_epoch) {
             (models::frame::GroupOperation::AddMember(change), true) => {
                 let eligibility_requirement = EligibilityRequirement::Previleged((
-                    group_owner_leaf_public_key_preview(self.art.public_art().preview().root()),
+                    active_owner_leaf_public_key_preview(self.art.public_art().preview().root())?,
                     vec![],
                 ));
 
@@ -251,7 +251,7 @@ impl<R> KeyedValidator<R> {
                     .ok_or(Error::InvalidNode)?
                 {
                     LeafStatus::Active => EligibilityRequirement::Previleged((
-                        group_owner_leaf_public_key_preview(root),
+                        active_owner_leaf_public_key_preview(root)?,
                         vec![],
                     )),
                     LeafStatus::Blank => EligibilityRequirement::Member(root.public_key()),
@@ -286,7 +286,7 @@ impl<R> KeyedValidator<R> {
                     .ok_or(Error::InvalidNode)?
                 {
                     LeafStatus::Active => EligibilityRequirement::Previleged((
-                        group_owner_leaf_public_key(self.art.root()),
+                        active_owner_leaf_public_key(self.art.root())?,
                         vec![],
                     )),
                     LeafStatus::Blank => {
@@ -509,22 +509,27 @@ impl<R> KeyedValidator<R> {
 #[cfg(test)]
 mod tests;
 
-fn group_owner_leaf_public_key<A: TreeMethods<Node = ArtNode<CortadoAffine>>>(
+/// Public key of the owner leaf (the leftmost leaf), only while it is Active: once the owner
+/// leaves or is removed, whoever knows that leaf's secret must not keep owner rights.
+fn active_owner_leaf_public_key<A: TreeMethods<Node = ArtNode<CortadoAffine>>>(
     art: &A,
-) -> CortadoAffine {
-    art.root()
-        .leaf_iter()
-        .next()
-        .expect("ART can't be empty")
-        .data()
-        .public_key()
+) -> Result<CortadoAffine> {
+    let leaf = art.root().leaf_iter().next().expect("ART can't be empty");
+    match leaf.data().status() {
+        Some(LeafStatus::Active) => Ok(leaf.data().public_key()),
+        _ => Err(Error::Forbidden),
+    }
 }
 
-fn group_owner_leaf_public_key_preview(art: ArtNodePreview<CortadoAffine>) -> CortadoAffine {
-    art.leaf_iter()
-        .next()
-        .expect("ART can't be empty")
-        .public_key()
+/// [`active_owner_leaf_public_key`] on the preview (state after commit).
+fn active_owner_leaf_public_key_preview(
+    art: ArtNodePreview<CortadoAffine>,
+) -> Result<CortadoAffine> {
+    let leaf = art.leaf_iter().next().expect("ART can't be empty");
+    match leaf.status() {
+        Some(LeafStatus::Active) => Ok(leaf.public_key()),
+        _ => Err(Error::Forbidden),
+    }
 }
 
 fn get_eligibility_requirement(
@@ -534,11 +539,11 @@ fn get_eligibility_requirement(
 ) -> Result<EligibilityRequirement> {
     let eligibility_requirement = match (change.change_type, is_next_epoch) {
         (BranchChangeType::AddMember, true) => EligibilityRequirement::Previleged((
-            group_owner_leaf_public_key_preview(art.preview().root()),
+            active_owner_leaf_public_key_preview(art.preview().root())?,
             vec![],
         )),
         (BranchChangeType::AddMember, false) => {
-            EligibilityRequirement::Previleged((group_owner_leaf_public_key(art), vec![]))
+            EligibilityRequirement::Previleged((active_owner_leaf_public_key(art)?, vec![]))
         }
         (BranchChangeType::UpdateKey, true) => {
             EligibilityRequirement::Member(art.preview().node(&change.node_index)?.public_key())
@@ -554,7 +559,7 @@ fn get_eligibility_requirement(
                 .ok_or(Error::InvalidNode)?
             {
                 LeafStatus::Active => EligibilityRequirement::Previleged((
-                    group_owner_leaf_public_key_preview(art.preview().root()),
+                    active_owner_leaf_public_key_preview(art.preview().root())?,
                     vec![],
                 )),
                 LeafStatus::Blank => {
@@ -573,7 +578,7 @@ fn get_eligibility_requirement(
                 .ok_or(Error::InvalidNode)?
             {
                 LeafStatus::Active => EligibilityRequirement::Previleged((
-                    group_owner_leaf_public_key(art.root()),
+                    active_owner_leaf_public_key(art.root())?,
                     vec![],
                 )),
                 LeafStatus::Blank => EligibilityRequirement::Member(art.root().data().public_key()),
