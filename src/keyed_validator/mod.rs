@@ -201,6 +201,7 @@ impl<R> KeyedValidator<R> {
                 return Ok((Some(operation), self.upstream_stk));
             }
             (models::frame::GroupOperation::KeyUpdate(change), true) => {
+                require_active(self.art.public_art().preview().node(&change.node_index)?.status())?;
                 let eligibility_requirement = EligibilityRequirement::Member(
                     self.art
                         .public_art()
@@ -219,6 +220,7 @@ impl<R> KeyedValidator<R> {
                 (change, eligibility_requirement, operation)
             }
             (models::frame::GroupOperation::KeyUpdate(change), false) => {
+                require_active(self.art.public_art().node(&change.node_index)?.data().status())?;
                 let eligibility_requirement = EligibilityRequirement::Member(
                     self.art
                         .public_art()
@@ -285,10 +287,15 @@ impl<R> KeyedValidator<R> {
                     .status()
                     .ok_or(Error::InvalidNode)?
                 {
-                    LeafStatus::Active => EligibilityRequirement::Previleged((
-                        active_owner_leaf_public_key(self.art.root())?,
-                        vec![],
-                    )),
+                    LeafStatus::Active => {
+                        // The owner must still be Active after the changes already merged into
+                        // this epoch (e.g. its own Leave), not only in the base tree.
+                        active_owner_leaf_public_key_preview(self.art.public_art().preview().root())?;
+                        EligibilityRequirement::Previleged((
+                            active_owner_leaf_public_key(self.art.root())?,
+                            vec![],
+                        ))
+                    }
                     LeafStatus::Blank => {
                         EligibilityRequirement::Member(self.art.root().data().public_key())
                     }
@@ -307,6 +314,7 @@ impl<R> KeyedValidator<R> {
                 (change, eligibility_requirement, operation)
             }
             (models::frame::GroupOperation::LeaveGroup(change), true) => {
+                require_active(self.art.public_art().preview().node(&change.node_index)?.status())?;
                 let eligibility_requirement = EligibilityRequirement::Member(
                     self.art.preview().node(&change.node_index)?.public_key(),
                 );
@@ -321,6 +329,7 @@ impl<R> KeyedValidator<R> {
                 (change, eligibility_requirement, operation)
             }
             (models::frame::GroupOperation::LeaveGroup(change), false) => {
+                require_active(self.art.public_art().node(&change.node_index)?.data().status())?;
                 let eligibility_requirement = EligibilityRequirement::Member(
                     self.art.node(&change.node_index)?.data().public_key(),
                 );
@@ -517,6 +526,15 @@ fn active_owner_leaf_public_key<A: TreeMethods<Node = ArtNode<CortadoAffine>>>(
     let leaf = art.root().leaf_iter().next().expect("ART can't be empty");
     match leaf.data().status() {
         Some(LeafStatus::Active) => Ok(leaf.data().public_key()),
+        _ => Err(Error::Forbidden),
+    }
+}
+
+/// Only an Active leaf may rotate its key or leave: a KeyUpdate would make a PendingRemoval or
+/// Blank leaf Active again (and with it, possibly, the owner leaf).
+fn require_active(status: Option<LeafStatus>) -> Result<()> {
+    match status {
+        Some(LeafStatus::Active) => Ok(()),
         _ => Err(Error::Forbidden),
     }
 }

@@ -814,3 +814,131 @@ fn test_ex_owner_add_member_rejected_after_leave() {
         "an AddMember from the ex-owner must be rejected once the owner leaf is not Active"
     );
 }
+
+/// Owner + member, owner left; returns (owner, member) validators after both processed the Leave.
+fn owner_left_fixture(rng: &mut StdRng) -> (KeyedValidator<StdRng>, KeyedValidator<StdRng>) {
+    let owner_leaf_secret = ScalarField::rand(rng);
+    let base_art = PrivateArt::setup(&vec![owner_leaf_secret]).expect("setup");
+    let base_stk = derive_stage_key(&StageKey::default(), base_art.root_secret_key()).expect("stk");
+    let mut owner = KeyedValidator::new(base_art, base_stk, 0, StdRng::seed_from_u64(1));
+
+    let member_leaf_secret = ScalarField::rand(rng);
+    let proposal = owner.propose_add_member(member_leaf_secret).expect("add");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"add");
+    let (_, stage_key) = owner.validate_and_derive_key(&frame).expect("own add");
+    let mut member_art = owner.art.public_art().clone();
+    member_art.commit().expect("commit");
+    let mut member = KeyedValidator::new(
+        PrivateArt::new(member_art, member_leaf_secret).expect("member art"),
+        stage_key,
+        owner.epoch(),
+        StdRng::seed_from_u64(2),
+    );
+
+    let proposal = owner.propose_leave_group().expect("leave");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"leave");
+    owner.validate_and_derive_key(&frame).expect("own leave");
+    member.validate_and_derive_key(&frame).expect("member sees leave");
+    (owner, member)
+}
+
+#[test]
+fn test_ex_owner_cannot_reactivate_owner_leaf_with_key_update() {
+    use zrt_art::art::ArtAdvancedOps;
+    use zrt_zk::EligibilityArtefact;
+    use zrt_zk::art::ProverNodeData;
+
+    let mut rng = StdRng::seed_from_u64(0);
+    let (mut owner, mut member) = owner_left_fixture(&mut rng);
+
+    // A KeyUpdate on the PendingRemoval owner leaf would make it Active again.
+    let leaf_secret = owner.art.secrets().preview().leaf();
+    let (tree_key, change, prover_branch): (
+        ScalarField,
+        BranchChange<CortadoAffine>,
+        Vec<ProverNodeData<CortadoAffine>>,
+    ) = owner.art.update_key(ScalarField::rand(&mut rng)).expect("forged key update");
+    let proposal = Proposal {
+        change,
+        stage_key: derive_stage_key(&owner.upstream_stk, tree_key).expect("stage key"),
+        prover_branch,
+        eligibility_artefact: EligibilityArtefact::Member((
+            leaf_secret,
+            (CortadoAffine::generator() * leaf_secret).into_affine(),
+        )),
+    };
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"reactivate");
+
+    assert!(
+        member.validate_and_derive_key(&frame).is_err(),
+        "a KeyUpdate of a leaf that is not Active must be rejected"
+    );
+}
+
+#[test]
+fn test_ex_owner_remove_rejected_in_leave_epoch() {
+    use zrt_art::art::ArtAdvancedOps;
+    use zrt_art::node_index::NodeIndex;
+    use zrt_zk::EligibilityArtefact;
+    use zrt_zk::art::ProverNodeData;
+
+    let mut rng = StdRng::seed_from_u64(0);
+    let owner_leaf_secret = ScalarField::rand(&mut rng);
+    let base_art = PrivateArt::setup(&vec![owner_leaf_secret]).expect("setup");
+    let base_stk = derive_stage_key(&StageKey::default(), base_art.root_secret_key()).expect("stk");
+    let mut owner = KeyedValidator::new(base_art, base_stk, 0, StdRng::seed_from_u64(1));
+
+    // Two members join (epochs 1 and 2); member 1 keeps a validator.
+    let m1_secret = ScalarField::rand(&mut rng);
+    let proposal = owner.propose_add_member(m1_secret).expect("add m1");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"add m1");
+    let (_, stage_key) = owner.validate_and_derive_key(&frame).expect("own add m1");
+    let mut m1_art = owner.art.public_art().clone();
+    m1_art.commit().expect("commit");
+    let mut m1 = KeyedValidator::new(
+        PrivateArt::new(m1_art, m1_secret).expect("m1 art"),
+        stage_key,
+        owner.epoch(),
+        StdRng::seed_from_u64(2),
+    );
+    let m2_secret = ScalarField::rand(&mut rng);
+    let proposal = owner.propose_add_member(m2_secret).expect("add m2");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"add m2");
+    owner.validate_and_derive_key(&frame).expect("own add m2");
+    m1.validate_and_derive_key(&frame).expect("m1 sees add m2");
+
+    // The owner's view of the state its Leave is built on (before the Leave).
+    let mut before_leave = owner.art.clone();
+    before_leave.commit().expect("commit");
+
+    let proposal = owner.propose_leave_group().expect("leave");
+    let frame = owner.frame_from_proposal(proposal, owner.epoch() + 1, b"leave");
+    owner.validate_and_derive_key(&frame).expect("own leave");
+    m1.validate_and_derive_key(&frame).expect("m1 sees leave");
+
+    // In the same epoch the ex-owner removes member 2, proving the pre-Leave owner key.
+    let m2_pk = (CortadoAffine::generator() * m2_secret).into_affine();
+    let target = NodeIndex::from(before_leave.root().path_to_leaf_with(m2_pk).expect("m2 leaf"));
+    let (tree_key, change, prover_branch): (
+        ScalarField,
+        BranchChange<CortadoAffine>,
+        Vec<ProverNodeData<CortadoAffine>>,
+    ) = before_leave
+        .remove_member(&target, ScalarField::rand(&mut rng))
+        .expect("forged remove");
+    let proposal = Proposal {
+        change,
+        stage_key: derive_stage_key(&owner.base_stk, tree_key).expect("stage key"),
+        prover_branch,
+        eligibility_artefact: EligibilityArtefact::Owner((
+            owner_leaf_secret,
+            (CortadoAffine::generator() * owner_leaf_secret).into_affine(),
+        )),
+    };
+    let frame = owner.frame_from_proposal(proposal, owner.epoch(), b"evict");
+
+    assert!(
+        m1.validate_and_derive_key(&frame).is_err(),
+        "owner rights must not be used in the epoch where the owner leaves"
+    );
+}
