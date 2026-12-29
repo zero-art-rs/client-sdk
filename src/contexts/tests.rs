@@ -779,3 +779,32 @@ fn test_leave_member() {
         "After member removing there should be 3 users and 1 pending removal"
     );
 }
+
+#[test]
+fn test_two_messages_same_epoch_use_distinct_nonces() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let group_info =
+        models::group_info::GroupInfo::new(Uuid::new_v4(), String::from("Group"), Utc::now(), vec![]);
+    let identity_secret_key = ScalarField::rand(&mut rng);
+    let identity_public_key = (CortadoAffine::generator() * identity_secret_key).into_affine();
+    let owner = models::group_info::User::new(String::from("Owner"), identity_public_key, vec![]);
+    let (mut group_context, frame) = GroupContext::new(identity_secret_key, owner, group_info)
+        .expect("Failed to create group context");
+    group_context.process_frame(frame).expect("Process initial frame");
+
+    // The first frame rotates the key; the next two reuse the same stage key.
+    let frame = group_context.create_frame(b"first".to_vec()).expect("first frame");
+    group_context.process_frame(frame).expect("process first frame");
+    let second = group_context.create_frame(b"second".to_vec()).expect("second frame");
+    let third = group_context.create_frame(b"third".to_vec()).expect("third frame");
+    assert_eq!(second.frame_tbs().epoch(), third.frame_tbs().epoch());
+
+    let (n2, n3) = (second.frame_tbs().nonce().to_vec(), third.frame_tbs().nonce().to_vec());
+    assert_eq!((n2.len(), n3.len()), (16, 16));
+    assert_ne!(n2, n3);
+
+    let (content, _, _) = group_context.process_frame(second).expect("process second frame");
+    assert_eq!(content, b"second");
+    let (content, _, _) = group_context.process_frame(third).expect("process third frame");
+    assert_eq!(content, b"third");
+}

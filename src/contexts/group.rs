@@ -25,7 +25,10 @@ use crate::{
         protected_payload::{ProtectedPayload, ProtectedPayloadTbs, Sender},
     },
     types,
-    utils::{decrypt, derive_invite_key, derive_stage_key, encrypt, serialize},
+    utils::{
+        decrypt_with_nonce, derive_invite_key, derive_stage_key, encrypt, encrypt_with_nonce,
+        serialize,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
@@ -39,8 +42,11 @@ impl Nonce {
         Self(value)
     }
 
+    /// Frame nonce: the counter (8 bytes LE) followed by 8 random bytes, so that two members'
+    /// frames under one stage key never share a nonce (it keys the payload encryption).
     pub fn advance(&mut self) -> Vec<u8> {
-        let nonce = self.0.to_le_bytes().to_vec();
+        let mut nonce = self.0.to_le_bytes().to_vec();
+        nonce.extend_from_slice(&rand::random::<[u8; 8]>());
         self.0 += 1;
         nonce
     }
@@ -95,8 +101,9 @@ impl GroupContext<StdRng> {
             Some(GroupOperation::Init(base_art.public_art().clone())),
             vec![],
         );
-        let protected_payload = encrypt(
+        let protected_payload = encrypt_with_nonce(
             &base_stk,
+            frame_tbs.nonce(),
             &ProtectedPayload::default().encode_to_vec(),
             &frame_tbs.associated_data::<Sha3_256>()?,
         )?;
@@ -200,8 +207,9 @@ impl<R> GroupContext<R> {
         self.is_last_sender = self.sended_frames.contains_key(&frame.id());
         debug!("We is last sender: {:?}", self.is_last_sender);
 
-        let protected_payload = ProtectedPayload::decode(&decrypt(
+        let protected_payload = ProtectedPayload::decode(&decrypt_with_nonce(
             &stage_key,
+            frame.frame_tbs().nonce(),
             frame.frame_tbs().protected_payload(),
             &frame.frame_tbs().associated_data::<Sha3_256>()?,
         )?)
@@ -531,8 +539,9 @@ impl<R> GroupContext<R> {
             .unwrap();
 
         // Encryption
-        let encrypted_protected_payload = encrypt(
+        let encrypted_protected_payload = encrypt_with_nonce(
             &proposal.stage_key,
+            frame_tbs.nonce(),
             &protected_payload.encode_to_vec(),
             &frame_tbs.associated_data::<Sha3_256>()?,
         )?;
@@ -617,8 +626,9 @@ impl<R> GroupContext<R> {
         );
 
         // Encryption
-        let encrypted_protected_payload = encrypt(
+        let encrypted_protected_payload = encrypt_with_nonce(
             &proposal.stage_key,
+            frame_tbs.nonce(),
             &protected_payload.encode_to_vec(),
             &frame_tbs.associated_data::<Sha3_256>()?,
         )?;
@@ -664,8 +674,9 @@ impl<R> GroupContext<R> {
 
             let stage_key = validator.stage_key();
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -683,8 +694,9 @@ impl<R> GroupContext<R> {
                 vec![],
             );
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &proposal.stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -728,8 +740,9 @@ impl<R> GroupContext<R> {
             vec![],
         );
 
-        let encrypted_protected_payload = encrypt(
+        let encrypted_protected_payload = encrypt_with_nonce(
             &proposal.stage_key,
+            frame_tbs.nonce(),
             &protected_payload.encode_to_vec(),
             &frame_tbs.associated_data::<Sha3_256>()?,
         )?;
@@ -789,8 +802,9 @@ impl<R> GroupContext<R> {
 
             let stage_key = validator.stage_key();
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -808,8 +822,9 @@ impl<R> GroupContext<R> {
                 vec![],
             );
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &proposal.stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -865,8 +880,9 @@ impl<R> GroupContext<R> {
 
             let stage_key = validator.stage_key();
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -884,8 +900,9 @@ impl<R> GroupContext<R> {
                 vec![],
             );
 
-            let encrypted_protected_payload = encrypt(
+            let encrypted_protected_payload = encrypt_with_nonce(
                 &proposal.stage_key,
+                frame_tbs.nonce(),
                 &protected_payload.encode_to_vec(),
                 &frame_tbs.associated_data::<Sha3_256>()?,
             )?;
@@ -934,8 +951,9 @@ impl<R> GroupContext<R> {
             vec![],
         );
 
-        let encrypted_protected_payload = encrypt(
+        let encrypted_protected_payload = encrypt_with_nonce(
             &proposal.stage_key,
+            frame_tbs.nonce(),
             &protected_payload.encode_to_vec(),
             &frame_tbs.associated_data::<Sha3_256>()?,
         )?;
